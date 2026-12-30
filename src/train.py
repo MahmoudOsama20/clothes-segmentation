@@ -6,9 +6,10 @@ Reproduces the final Kaggle run (2 x T4, DDP, 16 images/GPU = effective batch 32
 
 Low-VRAM GPU (e.g. 4 GB):
 
-    python src/train.py --size 384 --bs 4 --accum 8 --epochs 25
+    python src/train.py --size 384 --bs 4 --accum 8 --epochs 25 --out results/exp_384
 
 Training is resumable: re-run the same command and it continues from <out>/last.pt.
+Use a new --out folder for different settings; resuming with changed settings stops with an error.
 Evaluate afterwards with:  python src/evaluate.py --out results/exp1
 """
 import argparse
@@ -42,6 +43,17 @@ def save_atomic(obj, path: Path):
     tmp = path.with_suffix(".tmp")
     torch.save(obj, tmp)
     os.replace(tmp, path)
+
+
+def check_same_settings(saved, current, path):
+    """Refuse to resume a run whose settings differ from the current command."""
+    if saved is None:
+        print(f"note: {path} has no saved settings (older version), so they cannot be checked")
+        return
+    diff = [f"{k}: {saved[k]} -> {v}" for k, v in current.items() if k in saved and saved[k] != v]
+    if diff:
+        raise SystemExit(f"{path} belongs to a run with other settings ({', '.join(diff)}). "
+                         "Use a new --out folder, or repeat the original command to resume.")
 
 
 def main():
@@ -103,8 +115,11 @@ def main():
 
     history, best, start_epoch, ema_state = [], -1.0, 1, None
     last_path, best_path = out / "last.pt", out / "best.pt"
+    settings = dict(size=args.size, bs=args.bs, accum=args.accum, epochs=args.epochs, lr=args.lr, wd=args.wd,
+                    encoder=args.encoder, num_classes=C, ema=use_ema)
     if last_path.exists():
         ck = torch.load(last_path, map_location=device, weights_only=False)
+        check_same_settings(ck.get("settings"), settings, last_path)
         model.load_state_dict(ck["model"])
         opt.load_state_dict(ck["opt"])
         sched.load_state_dict(ck["sched"])
@@ -177,7 +192,7 @@ def main():
                              epoch=epoch, val_mIoU=best), best_path)
             print(f"  saved best (val mIoU {best:.4f}, {pick} weights)")
         save_atomic(dict(model=model.state_dict(), opt=opt.state_dict(), sched=sched.state_dict(),
-                         scaler=scaler.state_dict(), history=history, best=best, epoch=epoch,
+                         scaler=scaler.state_dict(), history=history, best=best, epoch=epoch, settings=settings,
                          ema=ema_model.state_dict() if use_ema else None), last_path)
         pd.DataFrame(history).to_csv(out / "history.csv", index=False)
 

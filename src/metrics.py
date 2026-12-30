@@ -22,6 +22,14 @@ def metrics_from_conf(conf):
                 pixel_acc=float(tp.sum() / conf.sum()), iou=iou.tolist(), dice=dice.tolist())
 
 
+def precision_recall(conf):
+    """Per-class (precision, recall); NaN where the class is never predicted / not in the ground truth."""
+    conf = conf.double().cpu().numpy()
+    tp, pred, gt = np.diag(conf), conf.sum(0), conf.sum(1)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        return np.where(pred > 0, tp / pred, np.nan), np.where(gt > 0, tp / gt, np.nan)
+
+
 def miou_present(conf, metrics, class_names):
     """mIoU over classes that actually occur in the ground truth.
 
