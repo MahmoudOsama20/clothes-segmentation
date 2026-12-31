@@ -6,10 +6,13 @@ A U-Net with a pretrained ResNet34 encoder is trained on the ATR human-parsing d
 | | mIoU | mDice | Pixel acc. |
 |---|---|---|---|
 | **Validation** (1,000 images) | **0.7652** | 0.8612 | 0.9811 |
-| Test (200 images) | 0.5775 (0.6352 over classes present) | 0.6673 | 0.9734 |
+| Studio photos, not ATR (200 images) | 0.5775 (0.6352 over classes present) | 0.6673 | 0.9734 |
+
+The 200 test images are studio shop photos whose source was not recorded, so that row measures a different image style
+and cannot be reproduced from this repo. Validation is the headline result.
 
 Target performance (self-defined, the assignment does not give a number): validation mIoU >= 0.70, met.
-Inference speed: 9.2 ms per 512x512 image on a Tesla T4 (about 109 FPS), 24.4M parameters.
+Inference speed: 9.2 ms per 512x512 image on a Tesla T4 (about 109 FPS, model only, measured in an earlier run of the same architecture), 24.4M parameters.
 
 The full write-up (dataset choice, architecture, loss, metrics, failure analysis, limitations) is in [`report.md`](report.md).
 
@@ -23,7 +26,7 @@ clothes-segmentation/
 ├── report.md                  # dataset, architecture, loss, metrics, limitations
 ├── requirements.txt
 ├── src/
-│   ├── convert_parquet.py     # parquet -> images/ + masks/ folders
+│   ├── convert_parquet.py     # parquet -> images/ + masks/ folders, creates the val split
 │   ├── dataset.py             # class remapping, preprocessing, augmentation, loaders
 │   ├── model.py               # U-Net builder, checkpoint loading, flip-TTA helper
 │   ├── losses.py              # class-weighted cross-entropy + Dice
@@ -51,14 +54,17 @@ pip install -r requirements.txt
 
 ## 2. Data
 
-Download the ATR dataset (parquet version from [Hugging Face](https://huggingface.co/datasets/mattmdjaga/human_parsing_dataset)) into `data/ATRDataset/data/` so it contains
-`train-*.parquet`, `validation-*.parquet` and `test-*.parquet`, then convert it:
+Download the ATR dataset (parquet version from [Hugging Face](https://huggingface.co/datasets/mattmdjaga/human_parsing_dataset)) into `data/ATRDataset/data/` (two
+`train-*.parquet` files, about 800 MB), then convert it:
 
 ```bash
 python src/convert_parquet.py --data-dir data/ATRDataset/data --out-dir data/ATR_extracted
 ```
 
-Splits: 16,706 train / 1,000 val / 200 test. Check the data pipeline (prints raw label ids, class balance, one batch shape):
+The dataset has one split of 17,706 images. The converter uses the first 1,000 as validation and the other 16,706 for
+training, the same split as the reported model. There is no test split in it; `train.py` and `evaluate.py` work without one.
+
+Check the data pipeline (prints raw label ids, class balance, one batch shape):
 
 ```bash
 python src/dataset.py
@@ -78,11 +84,11 @@ python src/train.py --size 512 --bs 16 --accum 2 --epochs 25
 For a small GPU (e.g. 4 GB) trade resolution and batch size for gradient accumulation:
 
 ```bash
-python src/train.py --size 384 --bs 4 --accum 8 --epochs 25
+python src/train.py --size 384 --bs 4 --accum 8 --epochs 25 --out results/exp_384
 ```
 
-Outputs go to `results/exp1/`: `best.pt` (best validation mIoU; EMA or raw weights, whichever validated better),
-`last.pt` (for resuming), `history.csv`, `class_freq.npy`. Training is resumable: re-run the same command.
+Outputs go to the `--out` folder (default `results/exp1/`): `best.pt` (best validation mIoU; EMA or raw weights, whichever validated better),
+`last.pt` (for resuming), `history.csv`, `class_freq.npy`. Training is resumable: re-run the same command. Use a new `--out` folder for different settings.
 Training uses ImageNet-pretrained weights, so the first run needs internet access.
 
 ```bash
@@ -95,7 +101,7 @@ python src/plot_curves.py --exp results/exp1     # -> results/exp1/curves.png
 python src/evaluate.py --out results/exp1          # add --tta for flip test-time augmentation
 ```
 
-Prints val/test mIoU, mDice, pixel accuracy and per-class IoU; writes `per_class_val_test.csv`, `test_metrics.json`,
+Prints mIoU, mDice, pixel accuracy and per-class IoU, precision and recall for val (and test, if `data/ATR_extracted/test` exists); writes `per_class_val_test.csv`, `test_metrics.json`,
 `confusion_matrix.png`, `worst_cases.png` and `best_cases.png` into `results/exp1/`.
 
 ## 5. Run on your own photo
@@ -122,10 +128,10 @@ python src/export_weights.py --ckpt results/exp1/best.pt --out results/exp1/mode
 
 The reported model was trained on Kaggle (2× Tesla T4, DistributedDataParallel) with the same data processing, model, loss, and optimizer, and `src/train.py` is the single-GPU equivalent (using gradient accumulation to match the effective batch size of 32):
 - Train locally: `python src/train.py --size 512 --bs 16 --accum 2 --epochs 25`
-- Evaluate: `python src/evaluate.py --out results/exp1`. Expect small run-to-run variations in validation mIoU and larger ones on the small 200-image test split due to hardware/kernel non-determinism.
+- Evaluate: `python src/evaluate.py --out results/exp1`. Expect small run-to-run variations in validation mIoU. The 200-photo test score cannot be reproduced without those images.
 
 ## Known limitations (short version)
 
 - Single-color top + trousers photographed waist-up are often labeled as one "dress" (the main failure mode).
-- Rare and thin classes (belt, scarf, hat, bag) are the least reliable; the 200-image test split contains almost none of them.
+- Rare and thin classes (belt, scarf, hat, bag) are the least reliable; the 200 studio photos contain almost none of them.
 - One person per image, 11 classes, no instance separation. Details and figures in [`report.md`](report.md).

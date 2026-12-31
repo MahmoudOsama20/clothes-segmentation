@@ -1,10 +1,10 @@
-"""Evaluate the best checkpoint on val + test and produce the report artifacts.
+"""Evaluate the best checkpoint on val (+ test, when there is one) and produce the report artifacts.
 
     python src/evaluate.py --out results/exp1
 
 Writes to <out>/: per_class_val_test.csv, test_metrics.json, confusion_matrix.png,
                   worst_cases.png, best_cases.png
-Add --tta to also report horizontal-flip test-time augmentation (gain was only about +0.0015 mIoU).
+Add --tta to also report horizontal-flip test-time augmentation (gain in an earlier run: about +0.0015 test mIoU).
 """
 import argparse
 import json
@@ -16,8 +16,8 @@ import torch
 from torch.utils.data import DataLoader, Subset
 from tqdm import tqdm
 
-from dataset import get_eval_loader
-from metrics import confusion, evaluate, miou_present
+from dataset import get_eval_loader, has_split
+from metrics import confusion, evaluate, miou_present, precision_recall
 from model import flip_channel_perm, load_checkpoint
 from viz import make_palette, plot_confusion, show_cases
 
@@ -41,6 +41,11 @@ def per_image_scores(model, ds, device, C, n=600, bs=16, amp=True):
     return np.array(scores)
 
 
+def no_nan(values):
+    """NaN is not valid JSON: write it as null (class absent from both ground truth and prediction)."""
+    return [None if np.isnan(v) else v for v in values]
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--root", default="data/ATR_extracted")
@@ -52,21 +57,25 @@ def main():
     args = ap.parse_args()
 
     out = Path(args.out)
+    out.mkdir(parents=True, exist_ok=True)
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     model, ck = load_checkpoint(args.ckpt or out / "best.pt", device)
     names, C, merge, size = ck["class_names"], ck["num_classes"], ck["merge_classes"], ck["size"]
     flip_ch = flip_channel_perm(merge, C, device)
     print(f"checkpoint: epoch {ck['epoch']}, val mIoU {ck['val_mIoU']:.4f} ({ck.get('weights', 'raw')} weights)")
 
-    val_dl = get_eval_loader(args.root, "val", args.bs, size, merge, args.workers)
-    test_dl = get_eval_loader(args.root, "test", args.bs, size, merge, args.workers)
-
-    val_m, val_conf = evaluate(model, val_dl, device, C)
-    test_m, test_conf = evaluate(model, test_dl, device, C)
-    rows = [("val", val_m, val_conf), ("test", test_m, test_conf)]
+    splits = [sp for sp in ("val", "test") if has_split(args.root, sp)]
+    if "val" not in splits:
+        raise SystemExit(f"No validation images found in {args.root}")
+    loaders = {sp: get_eval_loader(args.root, sp, args.bs, size, merge, args.workers) for sp in splits}
+    res = {sp: evaluate(model, dl, device, C) for sp, dl in loaders.items()}  # split -> (metrics, confusion matrix)
+    has_test = "test" in res
+    if not has_test:
+        print("no test split found: reporting validation only")
+    rows = [(sp, *res[sp]) for sp in splits]
     tta_m = None
-    if args.tta:
-        tta_m, tta_conf = evaluate(model, test_dl, device, C, tta=True, flip_ch=flip_ch)
+    if args.tta and has_test:
+        tta_m, tta_conf = evaluate(model, loaders["test"], device, C, tta=True, flip_ch=flip_ch)
         rows.append(("test (flip TTA)", tta_m, tta_conf))
 
     print(f"{'split':16s} {'mIoU':>7s} {'mIoU(present)':>14s} {'mDice':>7s} {'pixAcc':>7s}")
@@ -75,41 +84,51 @@ def main():
         print(f"{name:16s} {m['mIoU']:7.4f} {mp:14.4f} {m['mDice']:7.4f} {m['pixel_acc']:7.4f}"
               + (f"   (no GT pixels: {absent})" if absent else ""))
 
-    per_class = pd.DataFrame({"class": names,
-                              "val_IoU": np.round(val_m["iou"], 4),
-                              "test_IoU": np.round(test_m["iou"], 4),
-                              "test_Dice": np.round(test_m["dice"], 4)})
+    # ---- per-class table ---------------------------------------------------- #
+    per_class = pd.DataFrame({"class": names})
+    for sp in splits:
+        m, c = res[sp]
+        prec, rec = precision_recall(c)
+        per_class[f"{sp}_IoU"] = np.round(m["iou"], 4)
+        per_class[f"{sp}_Dice"] = np.round(m["dice"], 4)
+        per_class[f"{sp}_precision"] = np.round(prec, 4)  # empty = class never predicted
+        per_class[f"{sp}_recall"] = np.round(rec, 4)      # empty = class not in the ground truth
+        per_class[f"{sp}_GT_share_%"] = (c.sum(1).double() / c.sum().double() * 100).cpu().numpy().round(3)
     if tta_m:
         per_class["test_IoU_TTA"] = np.round(tta_m["iou"], 4)
     freq_path = out / "class_freq.npy"
     if freq_path.exists():
         per_class["train_pixel_share_%"] = (np.load(freq_path) * 100).round(2)
-    per_class["test_GT_share_%"] = (test_conf.sum(1).double() / test_conf.sum().double() * 100).cpu().numpy().round(3)
     print(per_class.to_string(index=False))
     per_class.to_csv(out / "per_class_val_test.csv", index=False)
 
-    mp_val, _ = miou_present(val_conf, val_m, names)
-    mp_test, absent_test = miou_present(test_conf, test_m, names)
-    json.dump({"test_mIoU": test_m["mIoU"], "test_mDice": test_m["mDice"], "test_pixel_acc": test_m["pixel_acc"],
-               "test_mIoU_present_classes": mp_test, "classes_without_gt": absent_test,
-               "val_mIoU": val_m["mIoU"], "val_mDice": val_m["mDice"], "val_pixel_acc": val_m["pixel_acc"],
-               "val_mIoU_present_classes": mp_val,
-               "test_mIoU_flip_tta": tta_m["mIoU"] if tta_m else None,
-               "class_names": names, "test_iou": test_m["iou"], "test_dice": test_m["dice"],
-               "val_iou": val_m["iou"], "val_dice": val_m["dice"]},
-              open(out / "test_metrics.json", "w"), indent=2)
-
-    plot_confusion(test_conf, names, out / "confusion_matrix.png")
-
-    # failure analysis: best / worst test images
+    # ---- figures: confusion matrix, best / worst images ---------------------- #
+    fig_split = "test" if has_test else "val"
+    plot_confusion(res[fig_split][1], names, out / "confusion_matrix.png",
+                   title=f"Normalized confusion matrix ({fig_split})")
     palette = make_palette(C)
-    test_ds = test_dl.dataset
-    scores = per_image_scores(model, test_ds, device, C)
-    print(f"per-image mIoU: mean {scores.mean():.3f} | median {np.median(scores):.3f} | "
-          f"10th pct {np.percentile(scores, 10):.3f} | min {scores.min():.3f}")
+    ds = loaders[fig_split].dataset
+    scores = per_image_scores(model, ds, device, C, n=len(ds))
+    per_image = {"split": fig_split, "images": len(scores), "mean": float(scores.mean()),
+                 "median": float(np.median(scores)), "p10": float(np.percentile(scores, 10)),
+                 "min": float(scores.min())}
+    print("per-image mIoU:", {k: round(v, 3) if isinstance(v, float) else v for k, v in per_image.items()})
     order = np.argsort(scores)
-    show_cases(model, test_ds, order[:6], scores, names, palette, device, out / "worst_cases.png", "Worst test cases")
-    show_cases(model, test_ds, order[-4:][::-1], scores, names, palette, device, out / "best_cases.png", "Best test cases")
+    show_cases(model, ds, order[:6], scores, names, palette, device, out / "worst_cases.png", f"Worst {fig_split} cases")
+    show_cases(model, ds, order[-4:][::-1], scores, names, palette, device, out / "best_cases.png",
+               f"Best {fig_split} cases")
+
+    # ---- everything the report quotes, in one file ---------------------------- #
+    summary = {"checkpoint_epoch": ck["epoch"], "class_names": names, "per_image_mIoU": per_image,
+               "test_mIoU_flip_tta": tta_m["mIoU"] if tta_m else None}
+    for sp in splits:
+        m, c = res[sp]
+        mp, absent = miou_present(c, m, names)
+        summary.update({f"{sp}_images": len(loaders[sp].dataset), f"{sp}_mIoU": m["mIoU"],
+                        f"{sp}_mIoU_present_classes": mp, f"{sp}_classes_without_gt": absent,
+                        f"{sp}_mDice": m["mDice"], f"{sp}_pixel_acc": m["pixel_acc"], f"{sp}_iou": no_nan(m["iou"]),
+                        f"{sp}_dice": no_nan(m["dice"]), f"{sp}_confusion_rows_gt_cols_pred": c.cpu().tolist()})
+    (out / "test_metrics.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
     print(f"saved metrics and figures to {out}/")
 
 

@@ -1,8 +1,8 @@
 """ATR human-parsing dataset: class remapping, preprocessing and augmentation.
 
 Expected layout (produced by convert_parquet.py):
-    ROOT/{train,val,test}/images/*.jpg
-    ROOT/{train,val,test}/masks/*.png   (single-channel, pixel value = class id 0..17)
+    ROOT/{train,val[,test]}/images/*.jpg   (test is optional)
+    ROOT/{train,val[,test]}/masks/*.png   (single-channel, pixel value = class id 0..17)
 
 Requires: albumentations>=2.0, opencv-python, torch, pillow, numpy, tqdm
 """
@@ -161,16 +161,23 @@ def _loader_kwargs(num_workers):
     return kw
 
 
+def has_split(root, split):
+    return any((Path(root) / split / "images").glob("*.jpg"))
+
+
 def get_loaders(root, batch_size=16, size=IMG_SIZE, merge_classes=True, num_workers=4):
-    """Train loader yields uint8 images (use gpu_normalize); val/test yield normalized floats."""
+    """Train loader yields uint8 images (use gpu_normalize); val/test yield normalized floats.
+
+    The test loader is None when the data has no test split.
+    """
     train_ds = ATRDataset(root, "train", get_train_transform(size), merge_classes, hflip_p=0.5)
     val_ds = ATRDataset(root, "val", get_eval_transform(size), merge_classes)
-    test_ds = ATRDataset(root, "test", get_eval_transform(size), merge_classes)
+    test_ds = ATRDataset(root, "test", get_eval_transform(size), merge_classes) if has_split(root, "test") else None
     kw = _loader_kwargs(num_workers)
     return (
         DataLoader(train_ds, batch_size, shuffle=True, drop_last=True, **kw),
         DataLoader(val_ds, batch_size, shuffle=False, **kw),
-        DataLoader(test_ds, batch_size, shuffle=False, **kw),
+        DataLoader(test_ds, batch_size, shuffle=False, **kw) if test_ds else None,
     )
 
 

@@ -18,7 +18,7 @@ import cv2
 import numpy as np
 import torch
 import torch.nn.functional as F
-from PIL import Image
+from PIL import Image, ImageOps
 
 from dataset import MEAN, NON_CLOTHES, STD
 from model import flip_channel_perm, load_checkpoint, predict_logits
@@ -53,10 +53,19 @@ def predict_mask(model, img_rgb, size, device, use_amp, tta=False, flip_ch=None)
 
 
 def read_rgb(path):
-    bgr = cv2.imread(str(path))
-    if bgr is None:  # fallback for paths OpenCV cannot open (non-ASCII characters on Windows)
-        return np.array(Image.open(path).convert("RGB"))
+    """Read as RGB, honoring the EXIF rotation. np.fromfile also opens non-ASCII paths on Windows."""
+    bgr = cv2.imdecode(np.fromfile(str(path), dtype=np.uint8), cv2.IMREAD_COLOR)
+    if bgr is None:  # format OpenCV cannot decode
+        return np.array(ImageOps.exif_transpose(Image.open(path)).convert("RGB"))
     return cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
+
+
+def write_image(path, img):
+    """cv2.imwrite garbles non-ASCII file names on Windows, so encode in memory and write the bytes."""
+    ok, buf = cv2.imencode(path.suffix, img)
+    if not ok:
+        raise OSError(f"could not encode {path}")
+    buf.tofile(str(path))
 
 
 def main():
@@ -65,7 +74,8 @@ def main():
     ap.add_argument("--input", required=True, help="image file or folder")
     ap.add_argument("--output", default="samples/output")
     ap.add_argument("--alpha", type=float, default=0.5, help="overlay opacity")
-    ap.add_argument("--tta", action="store_true", help="average with the flipped prediction (slower, ~+0.002 mIoU)")
+    ap.add_argument("--tta", action="store_true",
+                    help="average with the flipped prediction (slower, about +0.0015 mIoU in an earlier run)")
     args = ap.parse_args()
 
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
@@ -95,11 +105,11 @@ def main():
         cutout = np.dstack([rgb, (clothes * 255).astype(np.uint8)])
 
         stem = f.stem
-        cv2.imwrite(str(out / f"{stem}_mask.png"), cv2.cvtColor(color, cv2.COLOR_RGB2BGR))
-        cv2.imwrite(str(out / f"{stem}_overlay.png"), cv2.cvtColor(overlay, cv2.COLOR_RGB2BGR))
-        cv2.imwrite(str(out / f"{stem}_clothes.png"), cv2.cvtColor(cutout, cv2.COLOR_RGBA2BGRA))
+        write_image(out / f"{stem}_mask.png", cv2.cvtColor(color, cv2.COLOR_RGB2BGR))
+        write_image(out / f"{stem}_overlay.png", cv2.cvtColor(overlay, cv2.COLOR_RGB2BGR))
+        write_image(out / f"{stem}_clothes.png", cv2.cvtColor(cutout, cv2.COLOR_RGBA2BGRA))
         panel = np.hstack([rgb, overlay, np.where(clothes[..., None], rgb, 255).astype(np.uint8)])
-        cv2.imwrite(str(out / f"{stem}_panel.jpg"), cv2.cvtColor(panel, cv2.COLOR_RGB2BGR))
+        write_image(out / f"{stem}_panel.jpg", cv2.cvtColor(panel, cv2.COLOR_RGB2BGR))
 
         found = [names[i] for i in np.unique(mask) if i != 0]
         print(f"{f.name}: {', '.join(found) if found else 'nothing detected'}")
