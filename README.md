@@ -135,3 +135,7 @@ The reported model was trained on Kaggle (2× Tesla T4, DistributedDataParallel)
 - Single-color top + trousers photographed waist-up are often labeled as one "dress" (the main failure mode).
 - Rare and thin classes (belt, scarf, hat, bag) are the least reliable; the 200 studio photos contain almost none of them.
 - One person per image, 11 classes, no instance separation. Details and figures in [`report.md`](report.md).
+
+## License
+
+The code and model weights are released under the [MIT License](LICENSE). The ATR dataset is not included and has its own terms.
