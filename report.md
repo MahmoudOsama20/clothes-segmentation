@@ -11,7 +11,7 @@ All headline numbers below come from the submitted checkpoint (`results/exp1/bes
 
 **Dataset:** ATR (Active Template Regression) human-parsing dataset, 18 pixel-level labels, from [Hugging Face](https://huggingface.co/datasets/mattmdjaga/human_parsing_dataset). It has 17,706 images in a single split. The first 1,000 are used for **validation** and the other **16,706 for training**.
 
-**Test images:** 200 studio shop photos (768x1024) with the same 18 labels. They are not from ATR, whose images are mostly 400x600 street-style photos, and their source was not recorded. The test score therefore shows how the model handles a different image style, and others cannot reproduce it. 12 validation images have near-copies in the training set; leaving them out changes validation mIoU by less than 0.001.
+**Test images:** 200 studio shop photos (768x1024) with the same 18 labels. They are not from ATR, whose images are mostly 400x600 street-style photos. They come from the `test` split of [ckotait/ATRDataset](https://huggingface.co/datasets/ckotait/ATRDataset), whose page does not say where the photos first came from. The test score therefore shows how the model handles a different image style. 12 validation images have near-copies in the training set; leaving them out changes validation mIoU by less than 0.001.
 
 **Why ATR**
 - Person-centric images with per-pixel labels for individual garments (upper-clothes, pants, skirt, dress, belt, shoes, bag, scarf, hat), matching the "segment worn clothes from people" task directly.

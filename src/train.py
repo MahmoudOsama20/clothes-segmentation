@@ -1,8 +1,12 @@
-"""Train the clothes-segmentation model (single GPU).
+"""Train the clothes-segmentation model.
 
-Reproduces the final Kaggle run (2 x T4, DDP, 16 images/GPU = effective batch 32):
+One GPU with about 16 GB (effective batch 32, as in the Kaggle run):
 
     python src/train.py --bs 16 --accum 2 --size 512 --epochs 25
+
+Several GPUs are used together (DataParallel), with --bs images split between them. On Kaggle's 2 x T4:
+
+    python src/train.py --bs 32 --accum 1 --size 512 --epochs 25
 
 Low-VRAM GPU (e.g. 4 GB):
 
@@ -128,6 +132,12 @@ def main():
         print(f"Resumed from epoch {ck['epoch']} (best val mIoU so far {best:.4f})")
         del ck
 
+    # `model` stays the plain model (checkpoints, EMA); `net` is what training runs through
+    n_gpu = torch.cuda.device_count() if use_cl else 0
+    net = torch.nn.DataParallel(model) if n_gpu > 1 else model
+    if n_gpu > 1:
+        print(f"training on {n_gpu} GPUs, {args.bs // n_gpu} images each")
+
     ema_model = None
     if use_ema:
         ema_model = copy.deepcopy(model).eval()
@@ -153,7 +163,7 @@ def main():
                 x = x.contiguous(memory_format=torch.channels_last)
             y = y.to(device, non_blocking=True)
             with torch.autocast("cuda", enabled=use_amp):
-                loss = criterion(model(x), y)
+                loss = criterion(net(x), y)
             scaler.scale(loss / args.accum).backward()
             run += loss.item()
             if step % args.accum == 0:

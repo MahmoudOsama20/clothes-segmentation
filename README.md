@@ -8,8 +8,8 @@ A U-Net with a pretrained ResNet34 encoder is trained on the ATR human-parsing d
 | **Validation** (1,000 images) | **0.7652** | 0.8612 | 0.9811 |
 | Studio photos, not ATR (200 images) | 0.5775 (0.6352 over classes present) | 0.6673 | 0.9734 |
 
-The 200 test images are studio shop photos whose source was not recorded, so that row measures a different image style
-and cannot be reproduced from this repo. Validation is the headline result.
+The 200 test images are studio shop photos from the `test` split of [ckotait/ATRDataset](https://huggingface.co/datasets/ckotait/ATRDataset),
+so that row measures a different image style. The dataset page does not say where those photos first came from. Validation is the headline result.
 
 Target performance (self-defined, the assignment does not give a number): validation mIoU >= 0.70, met.
 Inference speed: 9.2 ms per 512x512 image on a Tesla T4 (about 109 FPS, model only, measured in an earlier run of the same architecture), 24.4M parameters.
@@ -26,17 +26,19 @@ clothes-segmentation/
 ├── report.md                  # dataset, architecture, loss, metrics, limitations
 ├── requirements.txt
 ├── src/
-│   ├── convert_parquet.py     # parquet -> images/ + masks/ folders, creates the val split
+│   ├── convert_parquet.py     # parquet -> images/ + masks/ folders, using the fixed split
+│   ├── make_split.py          # how splits/atr_split.json was made
 │   ├── dataset.py             # class remapping, preprocessing, augmentation, loaders
 │   ├── model.py               # U-Net builder, checkpoint loading, flip-TTA helper
 │   ├── losses.py              # class-weighted cross-entropy + Dice
-│   ├── metrics.py             # confusion-matrix metrics (mIoU, Dice, per-class)
+│   ├── metrics.py             # mIoU, Dice, per-class scores, Boundary IoU, F1
 │   ├── train.py               # training (AMP, EMA, cosine LR, resumable)
 │   ├── evaluate.py            # val/test metrics, confusion matrix, best/worst cases
 │   ├── infer.py               # personal photo -> mask / overlay / clothes cutout
 │   ├── viz.py                 # plotting helpers
 │   ├── plot_curves.py         # history.csv -> curves.png
 │   └── export_weights.py      # best.pt -> fp16 inference-only file (about half the size)
+├── splits/atr_split.json      # which rows are val and test
 ├── data/                      # dataset goes here (git-ignored)
 ├── results/
 │   └── figures/               # curves, confusion matrix, best/worst cases, samples
@@ -61,8 +63,12 @@ Download the ATR dataset (parquet version from [Hugging Face](https://huggingfac
 python src/convert_parquet.py --data-dir data/ATRDataset/data --out-dir data/ATR_extracted
 ```
 
-The dataset has one split of 17,706 images. The converter uses the first 1,000 as validation and the other 16,706 for
-training, the same split as the reported model. There is no test split in it; `train.py` and `evaluate.py` work without one.
+The dataset has one split of 17,706 images. [`splits/atr_split.json`](splits/atr_split.json) fixes which rows are used for what:
+16,006 train, 700 validation and 1,000 test, sizes close to those used in ATR papers. The original papers' image list is not available
+for this copy, so the images differ from theirs. Copies and most photos from the same shoot are kept in one split (`src/make_split.py` shows how).
+
+The v1.x scores above use an older split: the first 1,000 rows as validation and the other 16,706 for training. Add `--split first-rows` to
+the command to get it. Don't score the v1.x weights on the new test images, because they were trained on most of them.
 
 Check the data pipeline (prints raw label ids, class balance, one batch shape):
 
@@ -101,7 +107,7 @@ python src/plot_curves.py --exp results/exp1     # -> results/exp1/curves.png
 python src/evaluate.py --out results/exp1          # add --tta for flip test-time augmentation
 ```
 
-Prints mIoU, mDice, pixel accuracy and per-class IoU, precision and recall for val (and test, if `data/ATR_extracted/test` exists); writes `per_class_val_test.csv`, `test_metrics.json`,
+Prints mIoU, mDice, Boundary IoU, foreground accuracy, F1, pixel accuracy and per-class scores for val (and test, if `data/ATR_extracted/test` exists); writes `per_class_val_test.csv`, `test_metrics.json`,
 `confusion_matrix.png`, `worst_cases.png` and `best_cases.png` into `results/exp1/`.
 
 ## 5. Run on your own photo
@@ -128,7 +134,7 @@ python src/export_weights.py --ckpt results/exp1/best.pt --out results/exp1/mode
 
 The reported model was trained on Kaggle (2× Tesla T4, DistributedDataParallel) with the same data processing, model, loss, and optimizer, and `src/train.py` is the single-GPU equivalent (using gradient accumulation to match the effective batch size of 32):
 - Train locally: `python src/train.py --size 512 --bs 16 --accum 2 --epochs 25`
-- Evaluate: `python src/evaluate.py --out results/exp1`. Expect small run-to-run variations in validation mIoU. The 200-photo test score cannot be reproduced without those images.
+- Evaluate: `python src/evaluate.py --out results/exp1`. Use the `first-rows` split (Section 2). Expect small run-to-run variations in validation mIoU. The 200 studio photos are in `test-00000-of-00001.parquet` of [ckotait/ATRDataset](https://huggingface.co/datasets/ckotait/ATRDataset).
 
 ## Known limitations (short version)
 

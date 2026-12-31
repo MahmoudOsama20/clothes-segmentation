@@ -10,3 +10,4 @@ pyarrow
 pillow
 tqdm
 matplotlib
+scipy  # only for src/make_split.py

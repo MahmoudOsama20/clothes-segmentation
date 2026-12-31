@@ -4,6 +4,7 @@
 
 Writes to <out>/: per_class_val_test.csv, test_metrics.json, confusion_matrix.png,
                   worst_cases.png, best_cases.png
+Use --splits val while you are still choosing between models, and score the test set only once, at the end.
 Add --tta to also report horizontal-flip test-time augmentation (gain in an earlier run: about +0.0015 test mIoU).
 """
 import argparse
@@ -53,6 +54,8 @@ def main():
     ap.add_argument("--ckpt", default=None, help="default: <out>/best.pt")
     ap.add_argument("--bs", type=int, default=16)
     ap.add_argument("--workers", type=int, default=4)
+    ap.add_argument("--splits", nargs="+", default=["val", "test"], choices=["val", "test"],
+                    help="use only val while comparing models")
     ap.add_argument("--tta", action="store_true", help="also evaluate test with flip TTA")
     args = ap.parse_args()
 
@@ -64,24 +67,25 @@ def main():
     flip_ch = flip_channel_perm(merge, C, device)
     print(f"checkpoint: epoch {ck['epoch']}, val mIoU {ck['val_mIoU']:.4f} ({ck.get('weights', 'raw')} weights)")
 
-    splits = [sp for sp in ("val", "test") if has_split(args.root, sp)]
-    if "val" not in splits:
-        raise SystemExit(f"No validation images found in {args.root}")
+    splits = [sp for sp in ("val", "test") if sp in args.splits and has_split(args.root, sp)]
+    if not splits:
+        raise SystemExit(f"No {' or '.join(args.splits)} images found in {args.root}")
     loaders = {sp: get_eval_loader(args.root, sp, args.bs, size, merge, args.workers) for sp in splits}
-    res = {sp: evaluate(model, dl, device, C) for sp, dl in loaders.items()}  # split -> (metrics, confusion matrix)
+    res = {sp: evaluate(model, dl, device, C, boundary=True) for sp, dl in loaders.items()}  # split -> (metrics, confusion matrix)
     has_test = "test" in res
     if not has_test:
-        print("no test split found: reporting validation only")
+        print("test split not scored: reporting validation only")
     rows = [(sp, *res[sp]) for sp in splits]
     tta_m = None
     if args.tta and has_test:
-        tta_m, tta_conf = evaluate(model, loaders["test"], device, C, tta=True, flip_ch=flip_ch)
+        tta_m, tta_conf = evaluate(model, loaders["test"], device, C, tta=True, flip_ch=flip_ch, boundary=True)
         rows.append(("test (flip TTA)", tta_m, tta_conf))
 
-    print(f"{'split':16s} {'mIoU':>7s} {'mIoU(present)':>14s} {'mDice':>7s} {'pixAcc':>7s}")
+    print(f"{'split':16s} {'mIoU':>7s} {'mIoU(present)':>14s} {'mDice':>7s} {'boundary':>9s} {'fgAcc':>7s} {'F1':>7s} {'pixAcc':>7s}")
     for name, m, c in rows:
         mp, absent = miou_present(c, m, names)
-        print(f"{name:16s} {m['mIoU']:7.4f} {mp:14.4f} {m['mDice']:7.4f} {m['pixel_acc']:7.4f}"
+        print(f"{name:16s} {m['mIoU']:7.4f} {mp:14.4f} {m['mDice']:7.4f} {m['boundary_mIoU']:9.4f} {m['fg_acc']:7.4f} {m['f1']:7.4f} "
+              f"{m['pixel_acc']:7.4f}"
               + (f"   (no GT pixels: {absent})" if absent else ""))
 
     # ---- per-class table ---------------------------------------------------- #
@@ -91,6 +95,7 @@ def main():
         prec, rec = precision_recall(c)
         per_class[f"{sp}_IoU"] = np.round(m["iou"], 4)
         per_class[f"{sp}_Dice"] = np.round(m["dice"], 4)
+        per_class[f"{sp}_boundary_IoU"] = np.round(m["boundary_iou"], 4)
         per_class[f"{sp}_precision"] = np.round(prec, 4)  # empty = class never predicted
         per_class[f"{sp}_recall"] = np.round(rec, 4)      # empty = class not in the ground truth
         per_class[f"{sp}_GT_share_%"] = (c.sum(1).double() / c.sum().double() * 100).cpu().numpy().round(3)
@@ -127,7 +132,10 @@ def main():
         summary.update({f"{sp}_images": len(loaders[sp].dataset), f"{sp}_mIoU": m["mIoU"],
                         f"{sp}_mIoU_present_classes": mp, f"{sp}_classes_without_gt": absent,
                         f"{sp}_mDice": m["mDice"], f"{sp}_pixel_acc": m["pixel_acc"], f"{sp}_iou": no_nan(m["iou"]),
-                        f"{sp}_dice": no_nan(m["dice"]), f"{sp}_confusion_rows_gt_cols_pred": c.cpu().tolist()})
+                        f"{sp}_dice": no_nan(m["dice"]), f"{sp}_boundary_mIoU": m["boundary_mIoU"],
+                        f"{sp}_boundary_iou": no_nan(m["boundary_iou"]), f"{sp}_foreground_acc": m["fg_acc"],
+                        f"{sp}_mean_precision": m["precision"], f"{sp}_mean_recall": m["recall"], f"{sp}_f1": m["f1"],
+                        f"{sp}_confusion_rows_gt_cols_pred": c.cpu().tolist()})
     (out / "test_metrics.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
     print(f"saved metrics and figures to {out}/")
 
