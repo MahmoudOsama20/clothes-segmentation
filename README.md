@@ -3,6 +3,10 @@
 Deep-learning model that segments worn clothes from images of people (e.g. for virtual fitting rooms).
 A U-Net with a pretrained ResNet34 encoder is trained on the ATR human-parsing dataset (11 clothes-focused classes).
 
+**[Try it in your browser](https://mahmoudosama20.github.io/clothes-segmentation/):** choose a photo, then recolor a garment or save it as a cutout. The photo stays on your device.
+
+[![The browser demo with a recolored jacket](results/figures/demo.png)](https://mahmoudosama20.github.io/clothes-segmentation/)
+
 | | mIoU | mDice | Boundary IoU | Pixel acc. |
 |---|---|---|---|---|
 | **Test** (1,000 ATR images) | **0.7248** | 0.8319 | 0.6604 | 0.9764 |
@@ -39,7 +43,9 @@ clothes-segmentation/
 │   ├── infer.py               # personal photo -> mask / overlay / clothes cutout
 │   ├── viz.py                 # plotting helpers
 │   ├── plot_curves.py         # history.csv -> curves.png
-│   └── export_weights.py      # best.pt -> fp16 inference-only file (about half the size)
+│   ├── export_weights.py      # best.pt -> fp16 inference-only file (about half the size)
+│   └── export_onnx.py         # weights -> ONNX file for the browser demo
+├── demo/                      # the browser demo (static page, no server code)
 ├── splits/atr_split.json      # which rows are val and test
 ├── data/                      # dataset goes here (git-ignored)
 ├── results/
@@ -121,6 +127,18 @@ python src/infer.py --ckpt results/exp1/best.pt --input samples/input --output s
 
 `--input` can be one image or a folder. For each photo you get a color mask, an overlay, a transparent
 clothes-only cutout and a side-by-side panel.
+
+## 6. Browser demo
+
+The page in [`demo/`](demo) runs the v1.2 model with [ONNX Runtime Web](https://onnxruntime.ai/docs/tutorials/web/) on the visitor's device. To run it locally:
+
+```bash
+bash demo/get_files.sh                  # downloads the model and ONNX Runtime Web
+python -m http.server -d demo           # then open http://localhost:8000
+```
+
+On four test photos its masks matched `src/infer.py` on more than 99.98% of pixels. A photo took about 1 second in desktop Chrome on a 4-core machine; phones have not been timed.
+Every change to `demo/` on `main` is published by `.github/workflows/demo.yml`.
 
 ## Model weights
 

@@ -18,3 +18,7 @@ samples/output/*
 !samples/output/.gitkeep
 samples/input/*
 !samples/input/.gitkeep
+
+# downloaded by demo/get_files.sh
+demo/model/
+demo/ort/
