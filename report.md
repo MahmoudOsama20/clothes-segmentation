@@ -1,17 +1,19 @@
 # Clothes Segmentation Report (CVCY002)
 
 **Task:** segment worn clothes from images of people (virtual fitting use case).
-**Result in one line:** U-Net / ResNet34 reaches **0.7652 mIoU** (0.861 mDice, 98.1% pixel accuracy) on the 1,000-image validation split and 0.6352 mIoU over the classes present in 200 studio photos from outside ATR, at 9.2 ms per 512x512 image.
+**Result in one line:** U-Net / ResNet34 reaches **0.7248 mIoU** (0.832 mDice, 97.6% pixel accuracy) on 1,000 held-out ATR test images and 0.6576 mIoU on 200 studio photos from outside ATR.
 
-All headline numbers below come from the submitted checkpoint (`results/exp1/best.pt`), trained on Kaggle (2x Tesla T4) and evaluated locally with `src/evaluate.py`. An earlier run with the same settings is mentioned only for comparison in Section 4; its files are not in the repo. The 9.2 ms speed was measured in that earlier run. The scripts in `src/` implement the same pipeline.
+All headline numbers come from one checkpoint, trained on Kaggle with `src/train.py` and scored with `src/evaluate.py`. The files are in `results/atr_split/`. Versions 1.0 and 1.1 used an older data split; [Section 6](#earlier-split) explains the difference.
 
 ---
 
 ## 1. Dataset choice and reason
 
-**Dataset:** ATR (Active Template Regression) human-parsing dataset, 18 pixel-level labels, from [Hugging Face](https://huggingface.co/datasets/mattmdjaga/human_parsing_dataset). It has 17,706 images in a single split. The first 1,000 are used for **validation** and the other **16,706 for training**.
+**Dataset:** ATR (Active Template Regression) human-parsing dataset, 18 pixel-level labels, from [Hugging Face](https://huggingface.co/datasets/mattmdjaga/human_parsing_dataset). It has 17,706 images in a single split. `splits/atr_split.json` divides them into **16,006 train, 700 validation and 1,000 test** images, close to the sizes used in ATR papers (16,000 / 700 / 1,000). The papers' own image list was not found for this copy, so the images differ from theirs.
 
-**Test images:** 200 studio shop photos (768x1024) with the same 18 labels. They are not from ATR, whose images are mostly 400x600 street-style photos. They come from the `test` split of [ckotait/ATRDataset](https://huggingface.co/datasets/ckotait/ATRDataset), whose page does not say where the photos first came from. The test score therefore shows how the model handles a different image style. 12 validation images have near-copies in the training set; leaving them out changes validation mIoU by less than 0.001.
+**Similar images.** Some photos appear twice, or several times from the same shoot. ResNet34 features were compared for every pair of images, and pairs above 0.90 cosine similarity were linked. This gives 584 groups (1,322 images), and no group is divided between splits. A few similar photos below that threshold may remain. The split was chosen so that every label is about as common in each part as in the whole dataset.
+
+**Studio photos (extra check):** 200 studio shop photos (768x1024) with the same 18 labels. They are not from ATR, whose images are mostly 400x600 street-style photos. They come from the `test` split of [ckotait/ATRDataset](https://huggingface.co/datasets/ckotait/ATRDataset), whose page does not say where the photos first came from. Their score shows how the model handles a different image style.
 
 **Why ATR**
 - Person-centric images with per-pixel labels for individual garments (upper-clothes, pants, skirt, dress, belt, shoes, bag, scarf, hat), matching the "segment worn clothes from people" task directly.
@@ -24,17 +26,17 @@ All headline numbers below come from the submitted checkpoint (`results/exp1/bes
 
 | Class | Pixel share |
 |-------|-------------|
-| background | 76.33% |
-| body | 7.32% |
-| upper-clothes | 6.08% |
-| pants | 2.86% |
-| dress | 2.83% |
-| skirt | 1.92% |
-| bag | 1.18% |
-| shoes | 1.00% |
-| hat | 0.18% |
-| scarf | 0.17% |
-| belt | 0.10% |
+| background | 77.80% |
+| body | 6.94% |
+| upper-clothes | 5.31% |
+| pants | 2.84% |
+| dress | 2.68% |
+| skirt | 1.89% |
+| bag | 1.05% |
+| shoes | 1.02% |
+| hat | 0.16% |
+| scarf | 0.19% |
+| belt | 0.11% |
 
 The data is strongly imbalanced: background dominates and hat, belt and scarf are under 0.2% of pixels. This drives the loss design (Section 3) and the choice of mIoU over pixel accuracy (Section 4).
 
@@ -55,14 +57,14 @@ The data is strongly imbalanced: background dominates and hat, belt and scarf ar
 - **Encoder:** ResNet34 extracts features at five scales (1/2 to 1/32 resolution). Pretrained weights speed up convergence and help generalization.
 - **Decoder:** upsamples step by step and concatenates the matching encoder feature map at each level (skip connections) to recover fine boundaries, which matters for garment edges.
 - **Head:** 1x1 convolution to 11 class logits at input resolution.
-- **Why this choice:** skip connections suit precise boundaries, and ResNet34 is light enough to train in under two hours on two T4 GPUs and to run in real time.
+- **Why this choice:** skip connections suit precise boundaries, and ResNet34 is light enough to train on free Kaggle GPUs and to run in real time.
 
 **Training setup**
 - AdamW (lr 3e-4, weight decay 1e-4), cosine learning-rate schedule to 1e-6, 25 epochs.
-- Input 512x512, batch 16 per GPU on 2 GPUs (effective batch 32), mixed precision (AMP), DistributedDataParallel.
-- **EMA of the weights** (decay 0.999). After every epoch both the raw and the EMA weights are validated and the better one is kept (EMA won in 23 of 25 epochs); the final checkpoint (epoch 24) uses the EMA weights.
+- Input 512x512, effective batch 32, mixed precision (AMP).
+- **EMA of the weights** (decay 0.999). After every epoch both the raw and the EMA weights are validated and the better one is kept (EMA won in 23 of 25 epochs); the final checkpoint (epoch 23) uses the raw weights.
 - Best checkpoint selected by **validation mIoU**; the test split was evaluated only after training.
-- About 236 s per epoch, roughly 1.6 hours in total.
+- About 890 s per epoch, roughly 6.2 hours in total. The v1.x run used DistributedDataParallel and took about 236 s per epoch; the cause of the slowdown has not been found.
 
 ## 3. Loss function selection and reason
 
@@ -70,7 +72,7 @@ The data is strongly imbalanced: background dominates and hat, belt and scarf ar
 
 - **Cross-entropy** gives stable per-pixel gradients and drives overall classification.
 - **Dice loss** optimizes region overlap directly and is much less affected by class imbalance, so small classes (hat, belt, scarf) still receive meaningful gradient.
-- **Class weights** are the inverse square root of pixel frequency, scaled so the most common class has weight 1 and capped at 10: background 1.0, body 3.2, upper-clothes 3.5, pants 5.2, dress 5.2, skirt 6.3, bag 8.0, shoes 8.7, hat/belt/scarf 10.
+- **Class weights** are the inverse square root of pixel frequency, scaled so the most common class has weight 1 and capped at 10: background 1.0, body 3.3, upper-clothes 3.8, pants 5.2, dress 5.4, skirt 6.4, bag 8.6, shoes 8.7, hat/belt/scarf 10.
 
 Plain cross-entropy alone would reach high pixel accuracy by predicting background almost everywhere, which is why the combination is used.
 
@@ -81,61 +83,63 @@ Plain cross-entropy alone would reach high pixel accuracy by predicting backgrou
 - **mDice:** overlap measure that is more forgiving on small regions.
 - **Per-class IoU/Dice:** exposes weak classes hidden by the average.
 - **Pixel accuracy:** reported for completeness only, since background is about 76% of pixels.
-- **mIoU (present classes):** mIoU over classes that occur in the ground truth. This matters on the test split, where scarf has no ground-truth pixels at all and would otherwise count as IoU 0.
+- **Boundary IoU:** IoU of only the pixels near each garment's edge (within 14 pixels at 512x512, 2% of the diagonal), from [Cheng et al., CVPR 2021](https://arxiv.org/pdf/2103.16562). It shows edge errors that mIoU hides.
+- **Foreground accuracy and F1:** often reported in ATR papers. The papers use 18 classes and their own image list, so these numbers can't be compared with theirs directly.
 
-All metrics are computed from a confusion matrix accumulated over the whole split.
+All metrics are added up over the whole split before they are averaged over classes. The test split was scored once, after training.
 
-**Training behavior** (`results/figures/curves.png`). Validation mIoU rose from 0.552 after epoch 1 to 0.712 at epoch 6 and 0.742 at epoch 10, then improved slowly to 0.7585 at epoch 16 and 0.7621 at epoch 18. It dipped to 0.755 at epoch 20 and then climbed again as the learning rate decayed, ending at 0.7652 (epoch 24) and 0.7651 (epoch 25). The last five epochs stay within 0.763-0.765, so the model has essentially converged for this recipe. The training loss kept falling (1.14 to 0.279) while the validation loss bottomed out at 0.323 around epoch 18 and then stayed near 0.327-0.332, a mild sign of overfitting that did not hurt mIoU.
+**Training behavior** (`results/figures/curves.png`). Validation mIoU rose from 0.554 after epoch 1 to 0.716 at epoch 10 and 0.734 at epoch 19, then stayed between 0.732 and 0.735. The training loss kept falling (1.20 to 0.288) while the validation loss levelled off near 0.41 from epoch 17, a mild sign of overfitting that did not hurt mIoU.
 
 **Headline results**
 
-| Split | Images | mIoU | mIoU (present classes) | mDice | Pixel acc. |
-|-------|--------|------|------------------------|-------|-----------|
-| Validation | 1,000 | **0.7652** | 0.7652 | 0.8612 | 0.9811 |
-| Test | 200 | 0.5775 | 0.6352 | 0.6673 | 0.9734 |
+| Split | Images | mIoU | mDice | Boundary IoU | Foreground acc. | F1 | Pixel acc. |
+|-------|--------|------|-------|--------------|-----------------|----|-----------|
+| **Test** | 1,000 | **0.7248** | 0.8319 | 0.6604 | 0.8912 | 0.8331 | 0.9764 |
+| Validation | 700 | 0.7349 | 0.8401 | 0.6679 | 0.8933 | 0.8409 | 0.9776 |
+| Studio photos | 200 | 0.6576 | 0.7603 | 0.5956 | 0.9338 | 0.7855 | 0.9721 |
 
-**Per-class results**
+The studio photos contain no scarf, and the model predicted none, so their mIoU covers 10 classes.
 
-| Class | Val IoU | Test IoU | Test Dice | Test GT pixel share |
-|-------|---------|----------|-----------|---------------------|
-| background | 0.991 | 0.986 | 0.993 | 72.9% |
-| body | 0.860 | 0.938 | 0.968 | 7.2% |
-| hat | 0.754 | 0.423 | 0.595 | 0.023% |
-| upper-clothes | 0.819 | 0.890 | 0.942 | 13.1% |
-| skirt | 0.784 | 0.554 | 0.713 | 0.73% |
-| pants | 0.863 | 0.870 | 0.931 | 5.6% |
-| dress | 0.724 | 0.129 | 0.228 | 0.35% |
-| belt | 0.552 | 0.304 | 0.466 | 0.013% |
-| shoes | 0.748 | 0.835 | 0.910 | 0.13% |
-| bag | 0.777 | 0.424 | 0.595 | 0.020% |
-| scarf | 0.544 | 0.000 | n/a (no GT) | 0% |
+**Per-class results (ATR)**
 
-**How to read the validation/test gap.** Validation (1,000 ATR images) is the more reliable estimate of performance on ATR-style photos. The test images are small in number and come from a different source, which is a likely main cause of the gap. Three things stand out:
-1. **Several classes are nearly absent.** Hat, belt and bag each cover about 0.02% of test pixels or less, and scarf never appears, so their per-class IoU rests on a handful of pixels and is very noisy. Scarf's 0.0 is an artifact of having no ground truth.
-2. **Different class mix.** Upper-clothes covers 13.1% of test pixels versus 6.1% in train, in line with waist-up studio photos rather than full-body street photos.
-3. **Run-to-run noise on test vs. stable validation.** The submitted checkpoint and an earlier run with the same settings reached very similar validation scores (**0.7652 and 0.7685 mIoU**), but their test mIoU differed noticeably (**0.5775 vs. 0.6135**), driven by rare classes: belt (0.304 vs. 0.491) accounts for about 47% of the net drop, dress (0.129 vs. 0.270) 36%, hat (0.423 vs. 0.520) 24% and skirt (0.554 vs. 0.604) 13%, while bag improved (0.424 vs. 0.342) and offset 21%. Upper-clothes, pants, shoes and body stayed almost the same (upper-clothes 0.890 vs. 0.893, pants 0.870 vs. 0.870, shoes 0.835 vs. 0.832, body 0.938 vs. 0.940). This is why validation is used as the headline number.
+| Class | Val IoU | Test IoU | Test Boundary IoU | Test precision | Test recall | Test pixel share |
+|-------|---------|----------|-------------------|----------------|-------------|------------------|
+| background | 0.989 | 0.989 | 0.921 | 0.997 | 0.992 | 84.89% |
+| body | 0.839 | 0.847 | 0.768 | 0.903 | 0.931 | 4.33% |
+| hat | 0.752 | 0.751 | 0.736 | 0.839 | 0.878 | 0.15% |
+| upper-clothes | 0.814 | 0.801 | 0.671 | 0.877 | 0.903 | 4.43% |
+| skirt | 0.719 | 0.700 | 0.587 | 0.835 | 0.813 | 1.10% |
+| pants | 0.808 | 0.825 | 0.764 | 0.894 | 0.914 | 2.06% |
+| dress | 0.695 | 0.657 | 0.546 | 0.783 | 0.804 | 1.54% |
+| belt | 0.482 | 0.508 | 0.508 | 0.659 | 0.690 | 0.04% |
+| shoes | 0.715 | 0.718 | 0.708 | 0.781 | 0.899 | 0.61% |
+| bag | 0.740 | 0.730 | 0.648 | 0.808 | 0.883 | 0.74% |
+| scarf | 0.531 | 0.447 | 0.407 | 0.690 | 0.559 | 0.12% |
 
-On the classes with the most test pixels, results are strong: body 0.938, upper-clothes 0.890, pants 0.870. Shoes also score well (0.835), but cover only 0.13% of test pixels.
+Pants (0.825) and upper-clothes (0.801) are the strongest garments. Scarf (0.447) and belt (0.508) are the weakest. Scarf also drops most from validation (0.531) to test; only 41 validation and 61 test images contain one, so its score is noisy.
 
-**Per-image view (test).** Mean per-image mIoU is 0.818 and the median 0.881, but the 10th percentile is 0.588 and the minimum 0.282: most images are segmented well, and the errors are concentrated in a few failure cases (Section 5). Figures: `results/figures/worst_cases.png`, `results/figures/best_cases.png`, `results/figures/confusion_matrix.png`.
+**Confusion matrix** (`results/figures/confusion_matrix.png`, row-normalized). The main confusions are scarf to upper-clothes (32% of scarf pixels), skirt to dress (12%), belt to upper-clothes (12%) and dress to upper-clothes (11%).
 
-**Confusion matrix** (`results/figures/confusion_matrix.png`, row-normalized): recall is high for most classes (background 0.99, body 0.98, shoes 0.98, upper-clothes 0.94, pants 0.91, skirt 0.91, bag 0.91, hat 0.85). The lowest recalls are belt (0.54) and dress (0.38). The primary confusions are dress to upper-clothes (0.39) and skirt (0.23), belt to pants (0.34), hat to body (0.14), skirt to pants (0.08), and pants to skirt (0.06).
+**Per-image view (test).** Mean per-image mIoU is 0.742, the median is 0.764, the 10th percentile 0.527 and the minimum 0.198. The best and worst images are in `results/figures/best_cases.png` and `results/figures/worst_cases.png`.
+
+**Studio photos.** Dress is the clear weak spot: IoU 0.194, with recall 0.76 but precision only 0.21. About 70% of the pixels predicted as dress are really upper-clothes. Dress covers 0.35% of these pixels, and hat, belt, shoes and bag cover even less, so a few images decide those scores. Two v1.x runs with the same settings also differed noticeably here (0.5775 and 0.6135 mIoU).
 
 **Speed.** 9.2 ms per 512x512 image on a Tesla T4 (batch 1, mixed precision), about 109 FPS, 24.4M parameters. This was measured in the earlier run, which has the same architecture, and covers the model only, not image loading or resizing.
 
-**Test on a personal photo** (`results/figures/personal_photo.png` / `samples/output/`): a full-body photo is segmented into body, upper-clothes, pants and shoes, matching the visible garments cleanly.
+**Test on a personal photo** (`results/figures/personal_photo.png`, made with the v1.x weights): a full-body photo is segmented into body, upper-clothes, pants and shoes, matching the visible garments cleanly.
 
 ## 5. Limitations of the system
 
 **Strengths**
-- High accuracy on the upper-clothes, pants and shoes (test IoU 0.84-0.89) and clean body/background separation (0.94 / 0.99).
-- Consistent validation performance across the garment classes that have enough pixels (val IoU 0.72-0.86 for every garment except belt and scarf).
+- Good accuracy on pants and upper-clothes (test IoU 0.80-0.83) and clean body/background separation (0.85 / 0.99).
+- Similar validation and test scores (0.735 and 0.725) on images kept apart from the training set.
 - Real-time speed (about 109 FPS on a T4) and a small model (24.4M parameters).
 
 **Drawbacks and observed failure modes**
-- **Dress is the weakest garment on test** (IoU 0.129 vs 0.724 on validation, recall 0.38). False positives are the larger problem: only about 16% of the pixels predicted as dress really are dress, because solid-color tops with trousers are sometimes merged into a single dress. Real dresses are also frequently split into upper-clothes (39%) and skirt (23%). Dress covers only 0.35% of test pixels, so a handful of images drive this number. In `results/figures/worst_cases.png`, solid-color monochromatic top and trousers (e.g. image #95, black top + trousers) are merged into a single dress, and white trousers are labeled as skirt (images #47 and #131). Conversely, true dresses (images #123 and #192) are split into upper-clothes and skirt. Where no distinct visual seam or color boundary separates garments, the boundary between full-body and two-piece outfits becomes ambiguous.
-- **Rare and thin items are weakest.** Belt (val IoU 0.552, test 0.304) and scarf (val 0.544) are the lowest classes on validation, and belt is frequently absorbed into pants (34% of belt pixels). Hat, belt, scarf and bag have too few test pixels for a reliable estimate.
-- **Skirt is mid-range** (val IoU 0.784, test 0.554), occasionally confused with pants (8%) or vice versa (6%).
+- **One-piece and two-piece outfits get mixed up.** On ATR, 12% of skirt pixels are labeled as dress. In `results/figures/worst_cases.png`, a red top with a red skirt (image #479) and a white top with a white skirt (image #393) are each labeled as one dress. On studio photos this is the main failure, mostly for tops labeled as dress.
+- **Rare and thin items are weakest.** Scarf (test IoU 0.447) is often labeled as upper-clothes, and belt (0.508) as upper-clothes or pants.
+- **Unusual poses and crops.** Kneeling or bent poses (images #717 and #345) are among the worst results.
+- **Some ground-truth masks are wrong.** In image #367 only part of the person is labeled, so a mostly sensible prediction scores 0.26.
 
 **Limitations / recommended capture conditions**
 - Best suited to a single person, mostly upright, with the garments visible. Solid-color outfits photographed only from the waist up are the weak spot described above.
@@ -147,4 +151,13 @@ On the classes with the most test pixels, results are strong: body 0.938, upper-
 **Possible improvements (not done)**
 - Reduce the dress class weight or drop class weighting, which may reduce dress false positives.
 - Add more waist-up studio-style training images.
-- Use a stronger encoder (for example ResNet50) and evaluate on a larger test set.
+- Use a stronger encoder (for example ConvNeXt-Tiny).
+
+<a id="earlier-split"></a>
+## 6. Why the score is lower than in v1.0 and v1.1
+
+The earlier releases reported 0.7652 validation mIoU. They used the first 1,000 rows of the dataset for validation and the other 16,706 for training, with no ATR test set. The files are in `results/exp1/`.
+
+The new number does not mean that the new model is worse. 95 of the 1,700 new validation and test images were also in the old validation set, so neither model was trained on them. On those images the new model reaches 0.775 mIoU and the old one 0.749. The sample is small, and the 95% bootstrap interval of the difference includes zero. The new model scores higher on those images than on the full new test set, which suggests that the first 1,000 rows are easier than the rest of the dataset.
+
+Near-copies explain little of the change: 12 old validation images had near-copies in training, and leaving them out changed the score by less than 0.001.

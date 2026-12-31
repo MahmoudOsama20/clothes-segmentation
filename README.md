@@ -3,15 +3,17 @@
 Deep-learning model that segments worn clothes from images of people (e.g. for virtual fitting rooms).
 A U-Net with a pretrained ResNet34 encoder is trained on the ATR human-parsing dataset (11 clothes-focused classes).
 
-| | mIoU | mDice | Pixel acc. |
-|---|---|---|---|
-| **Validation** (1,000 images) | **0.7652** | 0.8612 | 0.9811 |
-| Studio photos, not ATR (200 images) | 0.5775 (0.6352 over classes present) | 0.6673 | 0.9734 |
+| | mIoU | mDice | Boundary IoU | Pixel acc. |
+|---|---|---|---|---|
+| **Test** (1,000 ATR images) | **0.7248** | 0.8319 | 0.6604 | 0.9764 |
+| Validation (700 ATR images) | 0.7349 | 0.8401 | 0.6679 | 0.9776 |
+| Studio photos, not ATR (200 images) | 0.6576 | 0.7603 | 0.5956 | 0.9721 |
 
-The 200 test images are studio shop photos from the `test` split of [ckotait/ATRDataset](https://huggingface.co/datasets/ckotait/ATRDataset),
-so that row measures a different image style. The dataset page does not say where those photos first came from. Validation is the headline result.
+The test images were not used for training or for choosing the model, and copies and near-identical photos are kept out of the training set.
+The studio photos are the `test` split of [ckotait/ATRDataset](https://huggingface.co/datasets/ckotait/ATRDataset), a different image style. That page does not say where the photos first came from.
+These scores are lower than the 0.7652 reported for v1.0 and v1.1, which used a different and probably easier set of validation images ([details](report.md#earlier-split)).
 
-Target performance (self-defined, the assignment does not give a number): validation mIoU >= 0.70, met.
+Target performance (self-defined, the assignment does not give a number): mIoU >= 0.70, met on validation and test.
 Inference speed: 9.2 ms per 512x512 image on a Tesla T4 (about 109 FPS, model only, measured in an earlier run of the same architecture), 24.4M parameters.
 
 The full write-up (dataset choice, architecture, loss, metrics, failure analysis, limitations) is in [`report.md`](report.md).
@@ -67,8 +69,8 @@ The dataset has one split of 17,706 images. [`splits/atr_split.json`](splits/atr
 16,006 train, 700 validation and 1,000 test, sizes close to those used in ATR papers. The original papers' image list is not available
 for this copy, so the images differ from theirs. Copies and most photos from the same shoot are kept in one split (`src/make_split.py` shows how).
 
-The v1.x scores above use an older split: the first 1,000 rows as validation and the other 16,706 for training. Add `--split first-rows` to
-the command to get it. Don't score the v1.x weights on the new test images, because they were trained on most of them.
+Versions 1.0 and 1.1 used an older split: the first 1,000 rows as validation and the other 16,706 for training. Add `--split first-rows` to
+the command to get it. Don't score the weights from those releases on the new test images, because they were trained on most of them.
 
 Check the data pipeline (prints raw label ids, class balance, one batch shape):
 
@@ -81,10 +83,11 @@ python src/dataset.py
 
 ## 3. Train
 
-The reported model was trained on Kaggle (2x T4, effective batch 32). The equivalent single-GPU command, if you have about 16 GB of VRAM:
+The reported model was trained on Kaggle with an effective batch of 32:
 
 ```bash
-python src/train.py --size 512 --bs 16 --accum 2 --epochs 25
+python src/train.py --size 512 --bs 32 --accum 1 --epochs 25     # two GPUs, 16 images each
+python src/train.py --size 512 --bs 16 --accum 2 --epochs 25     # one GPU with about 16 GB of VRAM
 ```
 
 For a small GPU (e.g. 4 GB) trade resolution and batch size for gradient accumulation:
@@ -121,7 +124,7 @@ clothes-only cutout and a side-by-side panel.
 
 ## Model weights
 
-Pretrained FP16 weights (`model_fp16.pt`, ~49 MB) can be downloaded from the [GitHub Releases](https://github.com/MahmoudOsama20/clothes-segmentation/releases) and placed into `results/exp1/`.
+Pretrained FP16 weights (`model_fp16.pt`, ~49 MB, release v1.2 for the scores above) can be downloaded from the [GitHub Releases](https://github.com/MahmoudOsama20/clothes-segmentation/releases) and placed into `results/exp1/`.
 
 `infer.py` and `evaluate.py` load the fp16 file directly (`--ckpt results/exp1/model_fp16.pt`).
 
@@ -132,13 +135,14 @@ python src/export_weights.py --ckpt results/exp1/best.pt --out results/exp1/mode
 
 ## Reproducing the results
 
-The reported model was trained on Kaggle (2× Tesla T4, DistributedDataParallel) with the same data processing, model, loss, and optimizer, and `src/train.py` is the single-GPU equivalent (using gradient accumulation to match the effective batch size of 32):
-- Train locally: `python src/train.py --size 512 --bs 16 --accum 2 --epochs 25`
-- Evaluate: `python src/evaluate.py --out results/exp1`. Use the `first-rows` split (Section 2). Expect small run-to-run variations in validation mIoU. The 200 studio photos are in `test-00000-of-00001.parquet` of [ckotait/ATRDataset](https://huggingface.co/datasets/ckotait/ATRDataset).
+- Data: `src/convert_parquet.py` with the default split (Section 2).
+- Train: `python src/train.py --size 512 --bs 32 --accum 1 --epochs 25` on Kaggle. The best epoch (23) was chosen on validation.
+- Evaluate: `python src/evaluate.py --out results/exp1`. Expect small run-to-run variations.
+- Saved results: [`results/atr_split/`](results/atr_split) for this model, [`results/exp1/`](results/exp1) for v1.0 and v1.1.
 
 ## Known limitations (short version)
 
-- Single-color top + trousers photographed waist-up are often labeled as one "dress" (the main failure mode).
+- Single-color top + trousers photographed waist-up are often labeled as one "dress" (the main failure mode on studio photos).
 - Rare and thin classes (belt, scarf, hat, bag) are the least reliable; the 200 studio photos contain almost none of them.
 - One person per image, 11 classes, no instance separation. Details and figures in [`report.md`](report.md).
 
